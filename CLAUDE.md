@@ -23,6 +23,8 @@ Pushing to `main` deploys to production in two places, so do not push work that 
 
 `app.js` hard-codes the Vercel production URL for any host that is not `localhost`, `127.0.0.1` or `*.vercel.app` (including `file://`). Opening `index.html` directly therefore reads and writes the real shared list.
 
+On `localhost` the page calls `/api/todos` on the same origin, so a plain static server shows the UI with a connection error, and edits stay queued in localStorage. There is no local server script in the repo.
+
 ## Architecture
 
 **`todo-core.js` runs in both the browser and the function.** It holds all pure logic. It is a classic script that defines a global `TodoCore` and also sets `module.exports`; keep it (and `app.js`) free of ES module syntax, since modules do not load over `file://`.
@@ -33,8 +35,11 @@ Pushing to `main` deploys to production in two places, so do not push work that 
 - `api/todos.js` stores each field separately in one Redis hash (`todos`, field `<id>:<name>`), so simultaneous edits to different fields both survive.
 - Editing an item someone else deleted leaves a partial record; `toList` hides anything without `text` and `createdAt` so it does not reappear.
 - The server silently drops invalid ops instead of rejecting the request, so a bad op cannot block a client's queue forever.
+- `OPS_PER_REQUEST` (`app.js`) must not exceed `MAX_OPS` (`api/todos.js`). An oversized batch gets a 400 and is retried forever, blocking the queue.
 
 A new todo field must be added in `cleanOp` and the defaults in `toList` (`todo-core.js`), and in `FIELDS` and `decode` (`api/todos.js`).
+
+Removing or renaming a field needs more care: `fromHash` calls `decode[name]` for every field stored in Redis, so a leftover field without a decoder makes every request return 503. Keep the decoder until the stored data is cleaned up. The same applies to rolling back a deploy that added a field.
 
 **Client state is `{server, queue}`**: the last list from the server plus ops not yet confirmed. The UI always renders `applyOps(server, queue)`. The state is kept in localStorage (`todo-shared`) and re-read before each write because tabs share it. All mutations go through `change(ops)`; `sync()` runs one request at a time, POSTing queued ops or GETting when there are none, and also runs every 20 seconds while the page is visible.
 
