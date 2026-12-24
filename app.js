@@ -1,11 +1,19 @@
 (() => {
-  const STORAGE_KEY = 'todo-app';
-  const BACKUP_KEY = 'todo-app:backup';
+  // Vercel이나 로컬 서버가 아닌 곳(GitHub Pages, 파일로 직접 열기)에서도 같은 목록을 쓴다.
+  const SAME_ORIGIN = /(^localhost$|^127\.0\.0\.1$|\.vercel\.app$)/.test(location.hostname);
+  const API_URL = `${SAME_ORIGIN ? '' : 'https://todo-six-chi-16.vercel.app'}/api/todos`;
+
+  const STORAGE_KEY = 'todo-shared';
+  const LEGACY_KEY = 'todo-app';
+  const LEGACY_BACKUP_KEY = 'todo-app:imported';
   const UNDO_MS = 6000;
+  const POLL_MS = 20000;
+  const OPS_PER_REQUEST = 100;
 
   const $ = (id) => document.getElementById(id);
   const list = $('list');
   const newInput = $('new-todo');
+  const newDue = $('new-due');
   const toast = $('toast');
   const filterButtons = [...document.querySelectorAll('[data-filter]')];
 
@@ -15,68 +23,125 @@
     done: '아직 완료한 일이 없어요.',
   };
 
-  let todos = [];
   let currentFilter = 'all';
-  let lastRemoved = null;
+  let lastRemoved = [];
   let toastTimer;
   const rows = new Map(); // id → <li>. 다시 그려도 포커스가 유지되도록 요소를 재사용한다.
 
-  // ---- 저장 ----
+  // ---- 상태: 서버에서 받은 목록 + 아직 서버에 올리지 못한 변경 ----
+  // 브라우저에도 저장해 두어 연결이 끊긴 채 창을 닫아도 변경이 남는다.
+  // 여러 탭이 같은 저장소를 쓰므로 바꿀 때마다 새로 읽는다.
 
-  function showNotice(message) {
-    $('notice').textContent = message;
-    $('notice').hidden = !message;
+  let memory = { server: null, queue: [] };
+
+  function readState() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(STORAGE_KEY));
+      if (saved && Array.isArray(saved.queue)) memory = saved;
+    } catch { /* 저장소를 쓸 수 없으면 메모리에 있는 값을 쓴다. */ }
+    return memory;
   }
 
-  function load() {
+  function writeState(state) {
+    memory = state;
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      const result = TodoCore.parse(raw);
-      if (result.damaged) {
-        localStorage.setItem(BACKUP_KEY, raw);
-        showNotice('저장된 목록 일부를 읽지 못했어요. 원본은 브라우저 저장소의 "todo-app:backup"에 남겨 두었어요.');
-      }
-      todos = result.todos;
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
     } catch {
-      showNotice('이 브라우저에서는 목록을 저장할 수 없어요. 창을 닫으면 내용이 사라져요.');
+      try { localStorage.removeItem(STORAGE_KEY); } catch { /* 메모리만 사용 */ }
     }
   }
 
-  function update(nextTodos) {
-    todos = nextTodos;
-    try {
-      localStorage.setItem(STORAGE_KEY, TodoCore.serialize(todos));
-    } catch {
-      showNotice('목록을 저장하지 못했어요. 창을 닫으면 방금 바꾼 내용이 사라져요.');
-    }
+  const currentTodos = () => {
+    const { server, queue } = memory;
+    return TodoCore.applyOps(server ?? [], queue);
+  };
+
+  function change(ops) {
+    if (ops.length === 0) return;
+    const state = readState();
+    writeState({ ...state, queue: [...state.queue, ...ops] });
     render();
+    sync();
+  }
+
+  // ---- 서버와 맞추기 ----
+
+  let syncing = false;
+  let syncAgain = false;
+  let failed = false;
+
+  async function sync() {
+    // 응답 순서가 뒤바뀌지 않도록 한 번에 하나씩만 요청한다.
+    if (syncing) {
+      syncAgain = true;
+      return;
+    }
+    syncing = true;
+    syncAgain = false;
+    const sent = readState().queue.slice(0, OPS_PER_REQUEST);
+    try {
+      const response = await fetch(API_URL, {
+        signal: AbortSignal.timeout(12000),
+        ...(sent.length && {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ops: sent }),
+        }),
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const { todos } = await response.json();
+      const sentIds = new Set(sent.map((op) => op.opId));
+      const queue = readState().queue.filter((op) => !sentIds.has(op.opId));
+      writeState({ server: todos, queue });
+      failed = false;
+      if (queue.length) syncAgain = true;
+    } catch {
+      failed = true;
+      syncAgain = false; // 다음 주기에 다시 시도한다.
+    }
+    syncing = false;
+    render();
+    if (syncAgain) sync();
   }
 
   // ---- 화면 ----
 
+  function setText(element, text) {
+    // 같은 내용을 다시 쓰면 스크린 리더가 반복해서 읽을 수 있다.
+    if (element.textContent !== text) element.textContent = text;
+  }
+
   function render() {
+    const { server, queue } = memory;
+    const todos = currentTodos();
     const counts = TodoCore.count(todos);
     const visible = TodoCore.filter(todos, currentFilter);
+    const today = TodoCore.localDate();
+    const loading = server === null && todos.length === 0;
 
-    $('today').textContent = new Intl.DateTimeFormat('ko-KR', {
+    setText($('today'), new Intl.DateTimeFormat('ko-KR', {
       month: 'long', day: 'numeric', weekday: 'long',
-    }).format(new Date());
+    }).format(new Date()));
 
-    const headline =
-      counts.all === 0 ? '무엇부터 할까요?'
+    setText($('headline'),
+      loading ? (failed ? '연결하지 못했어요' : '불러오는 중이에요')
+      : counts.all === 0 ? '무엇부터 할까요?'
       : counts.active === 0 ? '모두 끝냈어요'
-      : `${counts.active}개 남았어요`;
-    // 같은 내용을 다시 쓰면 스크린 리더가 반복해서 읽을 수 있다.
-    if ($('headline').textContent !== headline) $('headline').textContent = headline;
+      : `${counts.active}개 남았어요`);
+
+    $('notice').hidden = !failed;
+    setText($('notice'), !failed ? ''
+      : queue.length ? '아직 서버에 저장하지 못한 변경이 있어요. 연결되면 자동으로 저장해요.'
+      : '서버에 연결하지 못했어요. 잠시 후 자동으로 다시 시도해요.');
 
     for (const button of filterButtons) {
       const name = button.dataset.filter;
       button.setAttribute('aria-pressed', String(name === currentFilter));
-      button.querySelector('span').textContent = counts[name];
+      setText(button.querySelector('span'), String(counts[name]));
     }
     $('clear-done').hidden = counts.done === 0;
-    $('empty').hidden = visible.length > 0;
-    $('empty').textContent = EMPTY_MESSAGES[currentFilter];
+    $('empty').hidden = loading || visible.length > 0;
+    setText($('empty'), EMPTY_MESSAGES[currentFilter]);
 
     const visibleIds = new Set(visible.map((todo) => todo.id));
     for (const [id, row] of rows) {
@@ -89,7 +154,14 @@
       const row = rows.get(todo.id) ?? createRow(todo.id);
       row.classList.toggle('is-done', todo.done);
       row.querySelector('[type=checkbox]').checked = todo.done;
-      row.querySelector('.item-text').textContent = todo.text;
+      setText(row.querySelector('.item-text'), todo.text);
+      const due = row.querySelector('.item-due');
+      due.hidden = !todo.due;
+      if (todo.due) {
+        const { state, text } = TodoCore.describeDue(todo.due, today);
+        setText(due, text);
+        due.dataset.state = todo.done ? 'done' : state;
+      }
       row.querySelector('.edit').setAttribute('aria-label', `수정: ${todo.text}`);
       row.querySelector('.delete').setAttribute('aria-label', `삭제: ${todo.text}`);
       if (list.children[index] !== row) list.insertBefore(row, list.children[index] ?? null);
@@ -102,38 +174,50 @@
     checkbox.addEventListener('change', () => {
       row.classList.toggle('just-done', checkbox.checked);
       changeKeepingFocus(id, '[type=checkbox]', () =>
-        update(TodoCore.setDone(todos, id, checkbox.checked)));
+        change([TodoCore.setOp(id, { done: checkbox.checked })]));
     });
     row.querySelector('.edit').addEventListener('click', () => startEdit(id, row));
     row.querySelector('.delete').addEventListener('click', () =>
-      changeKeepingFocus(id, '.delete', () => removeWithUndo(TodoCore.remove(todos, id))));
+      changeKeepingFocus(id, '.delete', () => removeWithUndo((todo) => todo.id === id)));
     rows.set(id, row);
     return row;
   }
 
   // 조작한 항목이 화면에서 사라지면, 그 자리에 온 항목의 같은 버튼으로 포커스를 옮긴다.
-  function changeKeepingFocus(id, selector, change) {
+  function changeKeepingFocus(id, selector, run) {
     const index = [...list.children].indexOf(rows.get(id));
-    change();
+    run();
     if (rows.has(id)) return;
     const neighbor = list.children[Math.min(index, list.children.length - 1)];
     (neighbor?.querySelector(selector) ?? newInput).focus();
   }
 
   function startEdit(id, row) {
+    const original = currentTodos().find((todo) => todo.id === id);
+    if (!original) return;
     const form = $('edit-template').content.firstElementChild.cloneNode(true);
-    const input = form.querySelector('input');
+    const input = form.querySelector('[type=text]');
+    const dueInput = form.querySelector('[type=date]');
     input.maxLength = TodoCore.MAX_LENGTH;
-    input.value = todos.find((todo) => todo.id === id).text;
+    input.value = original.text;
+    dueInput.value = original.due;
 
     let finished = false; // form을 제거할 때 focusout이 또 발생하므로 한 번만 처리한다.
     const finish = ({ save, refocus }) => {
       if (finished) return;
       finished = true;
-      const text = input.value;
+      // 빈 내용으로 고치면 실수로 보고 기존 내용을 유지한다.
+      const text = TodoCore.normalizeText(input.value) || original.text;
+      const due = dueInput.value;
       form.remove();
       row.classList.remove('is-editing');
-      if (save) update(TodoCore.edit(todos, id, text));
+      const fields = {
+        ...(text !== original.text && { text }),
+        ...(due !== original.due && { due }),
+      };
+      // 고치는 사이 다른 사람이 지웠다면 저장하지 않는다.
+      const exists = currentTodos().some((todo) => todo.id === id);
+      if (save && exists && Object.keys(fields).length) change([TodoCore.setOp(id, fields)]);
       if (refocus) row.querySelector('.edit').focus();
     };
 
@@ -161,10 +245,11 @@
 
   // ---- 삭제와 되돌리기 ----
 
-  function removeWithUndo({ todos: remaining, removed }) {
+  function removeWithUndo(shouldRemove) {
+    const removed = currentTodos().filter(shouldRemove);
     if (removed.length === 0) return;
     lastRemoved = removed;
-    update(remaining);
+    change(removed.map((todo) => TodoCore.deleteOp(todo.id)));
     $('toast-text').textContent =
       removed.length === 1 ? '할 일을 지웠어요' : `할 일 ${removed.length}개를 지웠어요`;
     toast.hidden = false;
@@ -175,7 +260,7 @@
     clearTimeout(toastTimer);
     toast.hidden = true;
     $('toast-text').textContent = '';
-    lastRemoved = null;
+    lastRemoved = [];
   }
 
   function scheduleToastHide() {
@@ -194,24 +279,48 @@
   }
 
   $('undo').addEventListener('click', () => {
-    if (!lastRemoved) return;
     const removed = lastRemoved;
+    if (removed.length === 0) return;
     hideToast();
-    update(TodoCore.restore(todos, removed));
-    const row = rows.get(removed[0].todo.id);
+    change(removed.map(TodoCore.restoreOp));
+    const row = rows.get(removed[0].id);
     (row?.querySelector('[type=checkbox]') ?? newInput).focus();
   });
+
+  // ---- 이전 버전에서 이 브라우저에만 저장했던 할 일 ----
+  // 공유 목록에 올리면 모두에게 보이므로 자동으로 옮기지 않고 누를 때만 옮긴다.
+
+  function offerImport() {
+    let raw = null;
+    try { raw = localStorage.getItem(LEGACY_KEY); } catch { /* 저장소를 쓸 수 없음 */ }
+    const legacy = TodoCore.parseLegacy(raw);
+    $('import').hidden = legacy.length === 0;
+    $('import-text').textContent = `이 브라우저에만 저장된 할 일이 ${legacy.length}개 있어요.`;
+    $('import-button').onclick = () => {
+      const now = Date.now();
+      change(legacy.map((todo, index) => TodoCore.setOp(TodoCore.createId(), {
+        text: todo.text, done: todo.done === true, due: '', createdAt: now - index,
+      })));
+      localStorage.setItem(LEGACY_BACKUP_KEY, raw);
+      localStorage.removeItem(LEGACY_KEY);
+      $('import').hidden = true;
+      newInput.focus();
+    };
+  }
 
   // ---- 나머지 이벤트 ----
 
   $('add-form').addEventListener('submit', (event) => {
     event.preventDefault();
-    const next = TodoCore.add(todos, newInput.value);
-    newInput.value = '';
+    const text = TodoCore.normalizeText(newInput.value);
     newInput.focus();
-    if (next === todos) return;
+    if (!text) return;
     if (currentFilter === 'done') currentFilter = 'all'; // 방금 추가한 항목이 보이도록
-    update(next);
+    change([TodoCore.setOp(TodoCore.createId(), {
+      text, done: false, due: newDue.value, createdAt: Date.now(),
+    })]);
+    newInput.value = '';
+    newDue.value = '';
   });
 
   for (const button of filterButtons) {
@@ -222,23 +331,26 @@
   }
 
   $('clear-done').addEventListener('click', () => {
-    removeWithUndo(TodoCore.clearDone(todos));
+    removeWithUndo((todo) => todo.done);
     newInput.focus();
   });
 
-  // 다른 탭에서 바꾼 내용을 반영한다. key가 null이면 저장소 전체가 비워진 것이다.
   window.addEventListener('storage', (event) => {
-    if (event.key !== STORAGE_KEY && event.key !== null) return;
-    load();
+    if (event.key !== STORAGE_KEY) return;
+    readState();
     render();
   });
-
-  // 자정을 넘겨 다시 열어 본 경우 날짜를 갱신한다.
+  window.addEventListener('online', sync);
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) render();
+    if (!document.hidden) sync();
   });
+  setInterval(() => {
+    if (!document.hidden) sync();
+  }, POLL_MS);
 
   newInput.maxLength = TodoCore.MAX_LENGTH;
-  load();
+  readState();
+  offerImport();
   render();
+  sync();
 })();

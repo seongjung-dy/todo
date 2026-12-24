@@ -15,12 +15,18 @@
       <h1 id="headline" aria-live="polite"></h1>
     </header>
 
-    <p id="notice" class="notice" role="alert" hidden></p>
+    <p id="notice" class="notice" role="status" hidden></p>
+
+    <div id="import" class="notice import" hidden>
+      <span id="import-text"></span>
+      <button id="import-button" type="button">공유 목록에 올리기</button>
+    </div>
 
     <form id="add-form" class="add" autocomplete="off">
       <label class="sr-only" for="new-todo">새 할 일</label>
       <input id="new-todo" type="text" placeholder="할 일을 적어 주세요" enterkeyhint="done" autofocus>
       <button type="submit">추가</button>
+      <label class="due-field">마감일 <input id="new-due" type="date" max="9999-12-31"></label>
     </form>
 
     <div class="toolbar">
@@ -45,7 +51,10 @@
     <li class="item">
       <label class="item-main">
         <input type="checkbox">
-        <span class="item-text"></span>
+        <span class="item-body">
+          <span class="item-text"></span>
+          <span class="item-due" hidden></span>
+        </span>
       </label>
       <div class="item-actions">
         <button class="quiet edit" type="button">수정</button>
@@ -58,6 +67,7 @@
     <form class="item-edit" autocomplete="off">
       <input type="text" aria-label="할 일 수정" enterkeyhint="done">
       <button type="submit">저장</button>
+      <label class="due-field">마감일 <input type="date" max="9999-12-31"></label>
     </form>
   </template>
 

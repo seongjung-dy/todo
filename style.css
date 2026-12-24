@@ -75,10 +75,28 @@ button { cursor: pointer; }
   background: var(--surface);
 }
 
-/* 입력칸 + 버튼: 새 항목 추가와 수정에 함께 쓴다. */
-.add, .item-edit { display: flex; gap: 0.5rem; }
+.import {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  column-gap: 1rem;
+  border-color: var(--field-line);
+}
+.import button {
+  min-height: 2.75rem;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 0.25em;
+}
 
-.add input, .item-edit input {
+/* 입력칸 + 버튼: 새 항목 추가와 수정에 함께 쓴다. */
+.add, .item-edit { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+
+.add [type="text"], .item-edit [type="text"] {
   flex: 1;
   min-width: 0;
   min-height: 2.75rem;
@@ -87,8 +105,24 @@ button { cursor: pointer; }
   border-radius: var(--radius);
   background: var(--surface);
 }
-.add input { min-height: 3.25rem; }
+.add [type="text"] { min-height: 3.25rem; }
 .add input::placeholder { color: var(--muted); opacity: 1; }
+
+.due-field {
+  flex-basis: 100%;
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  color: var(--muted);
+}
+.due-field input {
+  min-height: 2.75rem;
+  padding: 0 0.75rem;
+  border: 1px solid var(--field-line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--ink);
+}
 
 .add button, .item-edit button {
   flex: none;
@@ -157,6 +191,10 @@ button { cursor: pointer; }
   cursor: pointer;
 }
 .item-actions { flex: none; display: flex; }
+.item-body { min-width: 0; }
+.item-due { display: block; color: var(--muted); font-size: 0.875rem; }
+.item-due[data-state="today"] { color: var(--ink); font-weight: 700; }
+.item-due[data-state="overdue"] { color: var(--stamp); font-weight: 700; }
 .is-done .item-text { color: var(--muted); text-decoration: line-through; }
 
 .is-editing .item-main, .is-editing .item-actions { display: none; }

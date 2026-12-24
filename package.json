@@ -2,8 +2,8 @@
   "name": "todo",
   "version": "1.0.0",
   "private": true,
-  "description": "브라우저에서 바로 여는 할 일 앱",
+  "description": "모두가 함께 쓰는 할 일 앱",
   "scripts": {
-    "test": "node --test"
+    "test": "node --test \"test/*.test.js\""
   }
 }
